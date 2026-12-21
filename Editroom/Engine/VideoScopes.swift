@@ -56,6 +56,13 @@ final class VideoScopes: ObservableObject {
         return CGPoint(x: Double(p.column) / 255, y: Double(p.row) / 255)
     }
 
+    /// A half-float as 0 to 255, held to that range; not a number is 0. (Read from its bits: Intel Macs have no Float16.)
+    @inline(__always)
+    nonisolated static func level(half h: UInt16) -> Int {
+        if h > 0x7C00 { return 0 }
+        return h >= 0x3C00 ? 255 : ((1024 + Int(h & 0x3FF)) * 255) >> (25 - Int(h >> 10))
+    }
+
     /// Reads 256 × 144 points spread over the frame, whatever its size.
     nonisolated static func read(_ buffer: CVPixelBuffer) -> Traces? {
         let hdr = CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_64RGBAHalf
@@ -78,9 +85,8 @@ final class VideoScopes: ObservableObject {
                     let px = (2 * x + 1) * width / 512
                     let r, g, b: Int
                     if hdr {
-                        let p = row.assumingMemoryBound(to: Float16.self) + px * 4
-                        // In this order a value that isn't a number becomes 0.
-                        r = Int(min(1, max(0, p[0])) * 255); g = Int(min(1, max(0, p[1])) * 255); b = Int(min(1, max(0, p[2])) * 255)
+                        let p = row.assumingMemoryBound(to: UInt16.self) + px * 4
+                        r = level(half: p[0]); g = level(half: p[1]); b = level(half: p[2])
                     } else {
                         let p = row.assumingMemoryBound(to: UInt8.self) + px * 4
                         r = Int(p[2]); g = Int(p[1]); b = Int(p[0])

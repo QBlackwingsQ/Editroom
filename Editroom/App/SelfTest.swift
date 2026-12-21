@@ -4440,7 +4440,7 @@ enum SelfTest {
                     for x in 0..<512 {
                         let c = colour(x)
                         for i in 0..<3 {
-                            if hdr { row.assumingMemoryBound(to: Float16.self)[x * 4 + i] = Float16(c[i]) }
+                            if hdr { row.assumingMemoryBound(to: UInt16.self)[x * 4 + i] = c[i].isNaN ? 0x7E00 : c[i] == 0 ? 0 : c[i] == 1 ? 0x3C00 : 0x7C00 }
                             else { row.assumingMemoryBound(to: UInt8.self)[x * 4 + 2 - i] = UInt8(c[i] * 255) }
                         }
                     }
@@ -4466,8 +4466,10 @@ enum SelfTest {
                     && lit(red?.vectorscope, Int((at.x * 255).rounded()), Int((at.y * 255).rounded())) && !lit(red?.vectorscope, 128, 127)
                     && at.y < 0.01 && at.x < 0.45
             }
-            let odd = VideoScopes.read(frame(hdr: true) { $0 < 256 ? [.nan, .nan, .nan] : [.infinity, 4, 4] })
+            let odd = VideoScopes.read(frame(hdr: true) { $0 < 256 ? [.nan, .nan, .nan] : [.infinity, 1, 1] })
             good = good && lit(odd?.waveform, 10, 255) && lit(odd?.waveform, 245, 0)
+            // A quarter, a half and just under one, as half-floats.
+            good = good && [0x3400, 0x3800, 0x3BFF].map { VideoScopes.level(half: $0) } == [63, 127, 254]
             let scopes = VideoScopes()
             let picture = frame(hdr: false) { _ in [0.5, 0.5, 0.5] }
             scopes.update(picture)
