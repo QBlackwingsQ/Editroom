@@ -3183,6 +3183,45 @@ enum SelfTest {
             ok = ok && good
         }
         await testMcpRemoveRange()
+        // A clip placed, moved or trimmed over others tells the agent which ones it trimmed, split or removed (their
+        // linked sound too), and says nothing when it lands on empty track.
+        func testMcpOverwrote() async {
+            let m = EditorModel()
+            var p = Project()
+            p.assets = project.assets.filter { $0.kind == .video }
+            m.load(p, url: nil)
+            var checks: [String: Bool] = [:]
+            func call(_ name: String, _ args: [String: Any]) async -> (id: String, hit: [String: Int]) {
+                guard let out = try? await MCPTools.call(name, args, model: m, client: nil) else { return ("", ["error": 1]) }
+                func parse(_ i: Int) -> Any? {
+                    guard out.indices.contains(i) else { return nil }
+                    return (out[i]["text"] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) }
+                }
+                let first = parse(0)
+                let added = ((first as? [String: Any])?["added"] as? [[String: Any]]) ?? (first as? [[String: Any]])
+                let hit = (parse(1) as? [String: Any])?["overwrote"] as? [[String: Any]] ?? []
+                return (added?.first?["id"] as? String ?? "", Dictionary(hit.map { ($0["change"] as? String ?? "?", 1) }, uniquingKeysWith: +))
+            }
+            if let asset = p.assets.first(where: { $0.hasAudio && $0.duration >= 3 }) {
+                let a = await call("add_clip", ["asset_id": asset.id.uuidString, "start": 0.0, "duration": 3.0, "track": "V1"])
+                let s = await call("add_solid", ["start": 5.0, "duration": 1.0, "track": "V1"])
+                checks["quiet"] = !a.id.isEmpty && !s.id.isEmpty && a.hit.isEmpty && s.hit.isEmpty
+                let before = m.project
+                checks["split"] = await call("move_clip", ["clip_id": s.id, "start": 1.0]).hit == ["split": 1]
+                m.undo()
+                checks["undo"] = m.project == before
+                checks["trimmed"] = await call("move_clip", ["clip_id": s.id, "start": 2.5]).hit == ["trimmed": 1]
+                m.undo()
+                checks["edge"] = await call("trim_clip", ["clip_id": s.id, "start": 2.0]).hit == ["trimmed": 1]
+                m.undo()
+                // The picture and its linked sound, both covered by a copy put on top.
+                checks["removed"] = await call("duplicate_clip", ["clip_id": a.id, "start": 0.0]).hit == ["removed": 2]
+            }
+            let good = checks.count == 6 && checks.values.allSatisfy { $0 }
+            log("MCP OVERWROTE \(good ? "OK" : "FAIL") \(checks.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+            ok = ok && good
+        }
+        await testMcpOverwrote()
         // The newer MCP tools: markers and in/out, reframing, title style, solids, freeze, reverse, detach,
         // duplicate, track switches, search and export; each change one undo step; export refused in Magic.
         func testMcpMore() async {
