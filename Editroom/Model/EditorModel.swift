@@ -3394,6 +3394,9 @@ final class EditorModel: ObservableObject {
         lastSession = url.path
     }
 
+    /// Counts the projects this tab has held, so one opened in place of another can be told from it.
+    private(set) var projectsLoaded = 0
+
     /// How many projects loaded here still have their media being found and read (see `load`).
     private var loadsUnderWay = 0
 
@@ -3410,6 +3413,7 @@ final class EditorModel: ObservableObject {
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
+        projectsLoaded += 1
         if isPlaying { pause() }
         commitLive()
         undoStack.removeAll()

@@ -3350,6 +3350,60 @@ enum SelfTest {
             ok = ok && good
         }
         await testMcpProjects()
+        // The person changes tabs while an agent works: its next edit is refused rather than made in the other project,
+        // until it (or the person) goes back, or it looks at the one in front. The same when a project is opened in place.
+        func testMcpTabSwitch() async {
+            let ws = Workspace.shared, before = ws.tabs.count
+            let dir = outDir.appendingPathComponent("agent-tabs")
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let agent = MCPServer.Client(id: "selftest-a", name: "Agent", lastSeen: Date()), other = MCPServer.Client(id: "selftest-b", name: "Agent", lastSeen: Date())
+            func call(_ name: String, _ args: [String: Any] = [:], as c: MCPServer.Client? = nil) async -> (ok: Bool, text: String) {
+                let r = await MCPHandler.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": args]], client: c ?? agent)
+                let result = r["result"] as? [String: Any]
+                return (result?["isError"] as? Bool == false, (result?["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n"))
+            }
+            func titles(_ m: EditorModel) -> Int { m.project.clips.filter { $0.kind == .text }.count }
+            var checks: [String: Bool] = [:]
+            let file = dir.appendingPathComponent("Wedding.room")
+            let made = await call("new_project", ["path": file.path])
+            let wedding = ws.active
+            let added = await call("add_title", ["text": "One"])
+            checks["works"] = made.ok && added.ok && titles(wedding) == 1
+            // The person opens another tab.
+            ws.newTab()
+            let vacation = ws.active
+            let stray = await call("add_title", ["text": "Two"])
+            checks["refused"] = !stray.ok && stray.text.contains("Wedding") && stray.text.contains(file.lastPathComponent)
+                && vacation !== wedding && titles(vacation) == 0 && titles(wedding) == 1
+            checks["export_status"] = await call("export_status").ok
+            // Asking how an export is going doesn't settle it in the other project, and another agent isn't held up.
+            let still = await call("set_sequence", ["width": 1080, "height": 1920])
+            let second = await call("add_title", ["text": "Three"], as: other)
+            checks["others"] = !still.ok && second.ok && titles(vacation) == 1 && vacation.project.width != 1080
+            // The person goes back: it carries on.
+            ws.select(wedding)
+            let back = await call("add_title", ["text": "Four", "start": 5.0])
+            checks["back"] = back.ok && titles(wedding) == 2
+            // Looking at the one in front says it's another project, and then works there; open_project goes back.
+            ws.select(vacation)
+            let look = await call("get_project"), here = await call("add_title", ["text": "Five", "start": 5.0])
+            checks["look"] = look.ok && look.text.contains("Wedding") && here.ok && titles(vacation) == 2
+            let reopened = await call("open_project", ["path": file.path]), there = await call("add_title", ["text": "Six", "start": 9.0])
+            checks["reopen"] = reopened.ok && there.ok && ws.active === wedding && titles(wedding) == 3
+            // Another project in the same tab.
+            wedding.dropUnsaved()
+            wedding.load(Project(), url: nil)
+            let replaced = await call("add_title", ["text": "Seven"])
+            checks["replaced"] = !replaced.ok && titles(wedding) == 0
+            for tab in ws.tabs { tab.dropUnsaved() }
+            while ws.tabs.count > before, let last = ws.tabs.last { ws.close(last) }
+            ws.active.closeProject()
+            let good = checks.count == 8 && checks.values.allSatisfy { $0 }
+            log("MCP TAB SWITCH \(good ? "OK" : "FAIL") \(checks.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+            ok = ok && good
+        }
+        await testMcpTabSwitch()
         // The newer MCP tools: markers and in/out, reframing, title style, solids, freeze, reverse, detach,
         // duplicate, track switches, search and export; each change one undo step; export refused in Magic.
         func testMcpMore() async {

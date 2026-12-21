@@ -20,7 +20,7 @@ enum MCPTools {
     show or what's said. After looking at a clip, save what you saw with note_media; list_media gives those notes \
     back next time, so trust a clip's notes and look again only for an exact frame. Each edit is shown to the person with your own cursor and can be undone with history. \
     new_project, open_project and save_project (with a path) start, open and save projects, each in its own tab; the \
-    other tools always work on the tab in front. auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
+    other tools always work on the tab in front, and are refused if the person has changed tabs since your last call. auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
     loudness target).
     """
 
