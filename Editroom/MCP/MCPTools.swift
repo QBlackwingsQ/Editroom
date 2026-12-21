@@ -73,7 +73,7 @@ enum MCPTools {
                  ["asset_id": str("A library item's id."), "notes": str("What's in it, with times, like \"0-3s girl in a high chair eating noodles; 3-8s close-up, laughing at the camera, best moment 5s; bright kitchen, handheld but steady.\"")],
                  required: ["asset_id", "notes"]),
             tool("get_frame", "Get frame", "A picture of the cut at a time (default: the playhead), 640 pixels on its longer side.", ["time": num("Seconds.")], readOnly: true),
-            tool("add_clip", "Add clip", "Drags a library item onto the timeline. A video with sound brings its audio, linked. What's underneath on that track is overwritten; the result lists any clips that were.",
+            tool("add_clip", "Add clip", "Drags a library item onto the timeline. A video with sound brings its audio, linked, on an audio track that's free there (a new one if none is). What's underneath on that track is overwritten; the result lists any clips that were.",
                  ["asset_id": str("A library item's id."), "start": num("Where on the timeline (default: the end of the track)."),
                   "track": str("V1, V2… for video and photos; A1, A2… for audio (default V1 or A1)."),
                   "source_start": num("Where in the file to start (default 0)."), "duration": num("How long (default: the rest of the file; 5 for a photo).")],
@@ -296,7 +296,17 @@ enum MCPTools {
             guard asset.kind == .image || source < asset.duration - 0.05 else { throw MCPToolError("source_start is past the end of \(asset.name) (\(round3(asset.duration))s).") }
             let rest = asset.kind == .image ? 5 : asset.duration - source
             let length = max(1 / p.fps, min((args["duration"] as? Double) ?? rest, asset.kind == .image ? 3600 : rest))
-            let audioTrack = audioOnly ? track : (p.freeTrack(.audio, start: start, duration: length) ?? p.audioTracks.first?.id ?? TrackToken.newAudio)
+            var edits: [MagicEdit] = []
+            let audioTrack: UUID
+            if audioOnly {
+                audioTrack = track
+            } else if let free = p.freeTrack(.audio, start: p.snapFrame(start), duration: p.snapFrame(length)) {
+                audioTrack = free
+            } else {
+                // Every audio track is busy there: its sound gets a new one, as in the app, and covers nothing.
+                audioTrack = UUID()
+                if asset.hasAudio { edits.append(addTrackEdit(.audio, id: audioTrack)) }
+            }
             var clips = model.makeClips(.asset(asset.id), at: p.snapFrame(start), videoTrack: audioOnly ? (p.videoTracks.first?.id ?? track) : track,
                                         audioTrack: audioTrack)
             for i in clips.indices {
@@ -304,9 +314,11 @@ enum MCPTools {
                 clips[i].duration = p.snapFrame(length)
             }
             guard !clips.isEmpty else { throw MCPToolError("Couldn't make a clip from \(asset.name).") }
-            let edits = [MagicEdit.place(clips, asset: asset.id)]
+            edits.append(.place(clips, asset: asset.id))
             try await perform(edits, model, who, draft)
-            return json(["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, now()), "start": round3($0.start), "end": round3($0.end)] }]) + overwrote(edits)
+            var out: [String: Any] = ["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, now()), "start": round3($0.start), "end": round3($0.end)] }]
+            if asset.kind == .video, !asset.hasAudio { out["note"] = "\(asset.name) has no sound, so no audio clip was added." }
+            return json(out) + overwrote(edits)
 
         case "add_title":
             let words = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

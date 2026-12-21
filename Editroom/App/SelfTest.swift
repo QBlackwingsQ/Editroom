@@ -3216,8 +3216,20 @@ enum SelfTest {
                 m.undo()
                 // The picture and its linked sound, both covered by a copy put on top.
                 checks["removed"] = await call("duplicate_clip", ["clip_id": a.id, "start": 0.0]).hit == ["removed": 2]
+                m.undo()
+                // Both audio tracks busy: another video's sound goes on a new one and leaves theirs alone.
+                _ = await call("add_clip", ["asset_id": asset.id.uuidString, "start": 0.0, "duration": 3.0, "track": "V2"])
+                let busy = m.project
+                let sounds = busy.clips.filter { $0.kind == .audio }
+                let third = await call("add_clip", ["asset_id": asset.id.uuidString, "start": 0.0, "duration": 2.0, "track": "V2"])
+                let q = m.project
+                checks["new_track"] = busy.audioTracks.count == 2 && sounds.count == 2 && q.audioTracks.count == 3
+                    && third.hit == ["trimmed": 1] && sounds.allSatisfy { q.clip($0.id) == $0 }
+                    && q.clips.filter { $0.trackID == q.audioTracks[2].id }.count == 1
+                m.undo()
+                checks["new_track_undo"] = m.project == busy
             }
-            let good = checks.count == 6 && checks.values.allSatisfy { $0 }
+            let good = checks.count == 8 && checks.values.allSatisfy { $0 }
             log("MCP OVERWROTE \(good ? "OK" : "FAIL") \(checks.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
             ok = ok && good
         }
