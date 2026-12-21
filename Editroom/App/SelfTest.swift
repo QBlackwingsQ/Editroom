@@ -4428,6 +4428,69 @@ enum SelfTest {
         }
         testCaptions()
         ok = equalizerChecks(project: project, media: media) && ok
+        func testScopes() async {
+            // The scopes put known colours where they belong, in SDR and HDR, and drop everything when hidden.
+            func frame(hdr: Bool, _ colour: (Int) -> [Float]) -> CVPixelBuffer {
+                var made: CVPixelBuffer?
+                CVPixelBufferCreate(nil, 512, 288, hdr ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA, nil, &made)
+                let buffer = made!
+                CVPixelBufferLockBaseAddress(buffer, [])
+                for y in 0..<288 {
+                    let row = CVPixelBufferGetBaseAddress(buffer)! + y * CVPixelBufferGetBytesPerRow(buffer)
+                    for x in 0..<512 {
+                        let c = colour(x)
+                        for i in 0..<3 {
+                            if hdr { row.assumingMemoryBound(to: Float16.self)[x * 4 + i] = Float16(c[i]) }
+                            else { row.assumingMemoryBound(to: UInt8.self)[x * 4 + 2 - i] = UInt8(c[i] * 255) }
+                        }
+                    }
+                }
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                return buffer
+            }
+            func lit(_ image: CGImage?, _ x: Int, _ y: Int) -> Bool {
+                guard let image, let context = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 256,
+                                                         space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 256, height: 256))
+                return context.data!.assumingMemoryBound(to: UInt8.self)[y * 256 + x] > 40
+            }
+            var good = true
+            for hdr in [false, true] {
+                // Black on the left, white on the right; then all red; then values out of range.
+                let halves = VideoScopes.read(frame(hdr: hdr) { $0 < 256 ? [0, 0, 0] : [1, 1, 1] })
+                good = good && lit(halves?.waveform, 10, 255) && lit(halves?.waveform, 245, 0) && !lit(halves?.waveform, 10, 0)
+                    && !lit(halves?.waveform, 245, 255) && lit(halves?.vectorscope, 128, 127)
+                let red = VideoScopes.read(frame(hdr: hdr) { _ in [1, 0, 0] })
+                let at = VideoScopes.target(255, 0, 0, hdr: hdr)
+                good = good && lit(red?.parade, 40, 0) && lit(red?.parade, 125, 255) && lit(red?.parade, 210, 255) && !lit(red?.parade, 125, 0)
+                    && lit(red?.vectorscope, Int((at.x * 255).rounded()), Int((at.y * 255).rounded())) && !lit(red?.vectorscope, 128, 127)
+                    && at.y < 0.01 && at.x < 0.45
+            }
+            let odd = VideoScopes.read(frame(hdr: true) { $0 < 256 ? [.nan, .nan, .nan] : [.infinity, 4, 4] })
+            good = good && lit(odd?.waveform, 10, 255) && lit(odd?.waveform, 245, 0)
+            let scopes = VideoScopes()
+            let picture = frame(hdr: false) { _ in [0.5, 0.5, 0.5] }
+            scopes.update(picture)
+            for _ in 0..<100 where scopes.traces == nil { try? await Task.sleep(nanoseconds: 20_000_000) }
+            let shown = scopes.traces != nil
+            scopes.update(nil)
+            let hidden = scopes.traces == nil
+            // Hidden while a frame is being read: it isn't shown when it's ready.
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            scopes.update(picture)
+            scopes.update(nil)
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            let dropped = scopes.traces == nil
+            var large: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 3840, 2160, kCVPixelFormatType_32BGRA, nil, &large)
+            let from = CACurrentMediaTime()
+            for _ in 0..<20 { _ = VideoScopes.read(large!) }
+            let each = (CACurrentMediaTime() - from) * 1000 / 20
+            good = good && shown && hidden && dropped
+            log("SCOPES \(good ? "OK" : "FAIL") shown=\(shown) hidden=\(hidden) dropped=\(dropped) \(String(format: "%.2f", each)) ms a 4K frame")
+            ok = ok && good
+        }
+        await testScopes()
         func testLogLook() {
             // Apple Log with a .cube look made for Log keeps its Log image; anything else is converted as before.
             let rt = MediaRuntime(asset: AVURLAsset(url: URL(fileURLWithPath: "/dev/null")))

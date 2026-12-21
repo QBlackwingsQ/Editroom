@@ -129,6 +129,8 @@ final class EditorModel: ObservableObject {
     @Published var thumbnails = UserDefaults.standard.object(forKey: "thumbnails") as? Bool ?? true {
         didSet { UserDefaults.standard.set(thumbnails, forKey: "thumbnails") }
     }
+    /// The video scopes beside the viewer's picture.
+    @Published var showScopes = false
     /// Where the viewer is skimmed to, if anywhere.
     private(set) var skimTime: Double?
     /// Audio scrubbing: hear short snippets while dragging the playhead or skimming. Off unless turned on.
@@ -183,6 +185,7 @@ final class EditorModel: ObservableObject {
     let clock = Clock()
     let media = MediaStore()
     let meters = MeterState()
+    let scopes = VideoScopes()
     let sourcePreview = SourcePreviewState()
     let engine = PlaybackEngine()
     let exports = ExportQueue()
@@ -943,6 +946,7 @@ final class EditorModel: ObservableObject {
         isBackground = true
         rebuildOnWake = true
         engine.unload()
+        scopes.update(nil)
         scrubber.shutDown()
     }
 
