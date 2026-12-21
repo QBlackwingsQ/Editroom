@@ -3277,6 +3277,79 @@ enum SelfTest {
             ok = ok && good
         }
         await testMcpOverwrote()
+        // Agents start, save and open projects: each in its own tab, never over another file unless asked, with nothing
+        // opened when the path is wrong, and missing media said in the answer rather than asked about in a dialog.
+        func testMcpProjects() async {
+            let ws = Workspace.shared, fm = FileManager.default
+            let dir = outDir.appendingPathComponent("agent-projects")
+            try? fm.removeItem(at: dir)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            var checks: [String: Bool] = [:]
+            func call(_ name: String, _ args: [String: Any] = [:]) async -> (out: [String: Any], error: String?) {
+                do {
+                    let r = try await MCPTools.call(name, args, model: ws.active, client: nil)
+                    return ((try? JSONSerialization.jsonObject(with: Data((r.first?["text"] as? String ?? "").utf8))) as? [String: Any] ?? [:], nil)
+                } catch { return ([:], (error as? MCPToolError)?.message ?? "\(error)") }
+            }
+            func path(_ name: String) -> String { dir.appendingPathComponent(name).path }
+            /// The answer's path is that file (/tmp and /private/tmp are the same place).
+            func at(_ p: Any?, _ name: String) -> Bool { (p as? String).map { Workspace.sameFile(URL(fileURLWithPath: $0), URL(fileURLWithPath: path(name))) } == true }
+            func clips(in name: String) -> Int? {
+                (try? Data(contentsOf: URL(fileURLWithPath: path(name)))).flatMap { try? JSONDecoder().decode(SavedDocument.self, from: $0) }?.project.clips.count
+            }
+            let before = ws.tabs.count
+            if let video = project.assets.first(where: { $0.kind == .video && $0.duration >= 3 }) {
+                // Wrong paths open nothing.
+                let relative = await call("new_project", ["path": "One.room"]), nowhere = await call("new_project", ["path": path("no/One.room")])
+                let absent = await call("open_project", ["path": path("absent.room")]), media = await call("open_project", ["path": video.path])
+                try? Data("not a project".utf8).write(to: URL(fileURLWithPath: path("broken.room")))
+                let broken = await call("open_project", ["path": path("broken.room")])
+                let unsaved = await call("save_project")
+                checks["refused"] = [relative, nowhere, absent, media, broken, unsaved].allSatisfy { $0.error != nil } && ws.tabs.count == before
+                // New, filled and saved.
+                let one = await call("new_project", ["path": path("One")])
+                let first = ws.active
+                checks["new"] = one.out["name"] as? String == "One" && at(one.out["path"], "One.room") && clips(in: "One.room") == 0
+                _ = await call("import_media", ["paths": [video.path]])
+                if let id = first.project.assets.first?.id.uuidString { _ = await call("add_clip", ["asset_id": id, "duration": 2.0]) }
+                let made = first.project.clips.count
+                let saved = await call("save_project")
+                checks["save"] = made > 0 && saved.error == nil && clips(in: "One.room") == made && !first.isDirty
+                // Another: the first stays open, and can't be saved over, even when asked.
+                let taken = await call("new_project", ["path": path("One.room")])
+                _ = await call("new_project")
+                let second = ws.active
+                checks["new_tab"] = taken.error != nil && second !== first && second.isBlank && ws.tabs.contains { $0 === first }
+                let over = await call("save_project", ["path": path("One.room"), "overwrite": true])
+                checks["open_elsewhere"] = over.error != nil && clips(in: "One.room") == made
+                try? fm.copyItem(atPath: path("One.room"), toPath: path("Old.room"))
+                let kept = await call("save_project", ["path": path("Old.room")])
+                let keptOK = kept.error != nil && clips(in: "Old.room") == made
+                let replaced = await call("save_project", ["path": path("Old.room"), "overwrite": true])
+                checks["overwrite"] = keptOK && replaced.error == nil && clips(in: "Old.room") == 0 && second.title == "Old"
+                // Open already, by another way of writing its path: its tab comes to the front, as it was.
+                try? fm.createSymbolicLink(atPath: path("link.room"), withDestinationPath: path("One.room"))
+                let again = await call("open_project", ["path": path("link.room")])
+                checks["was_open"] = again.out["was_open"] as? Bool == true && ws.active === first && first.project.clips.count == made
+                // Media gone: said in the answer.
+                var lost = first.project
+                for i in lost.assets.indices { lost.assets[i].path = "/nowhere/gone.mp4"; lost.assets[i].bookmark = nil; lost.assets[i].relativePath = nil }
+                try? JSONEncoder().encode(SavedDocument(project: lost)).write(to: URL(fileURLWithPath: path("Lost.room")))
+                let gone = await call("open_project", ["path": path("Lost.room")])
+                checks["missing"] = (gone.out["missing_media"] as? [Any])?.count == 1 && gone.out["clips"] as? Int == made && ws.active !== first
+                let seen = await call("get_project")
+                checks["get_project"] = at(seen.out["path"], "Lost.room")
+            }
+            // As it was: one empty tab.
+            for tab in ws.tabs { tab.dropUnsaved() }
+            while ws.tabs.count > before, let last = ws.tabs.last { ws.close(last) }
+            ws.active.closeProject()
+            checks["tidy"] = ws.tabs.count == before && ws.active.isBlank
+            let good = checks.count == 10 && checks.values.allSatisfy { $0 }
+            log("MCP PROJECTS \(good ? "OK" : "FAIL") \(checks.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+            ok = ok && good
+        }
+        await testMcpProjects()
         // The newer MCP tools: markers and in/out, reframing, title style, solids, freeze, reverse, detach,
         // duplicate, track switches, search and export; each change one undo step; export refused in Magic.
         func testMcpMore() async {
