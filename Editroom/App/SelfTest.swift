@@ -3226,6 +3226,10 @@ enum SelfTest {
             ok = ok && good
         }
         await testExportResume()
+        // Playback's sound survives loops over silent stretches and readers that give up partway.
+        let playbackSound = await checkPlaybackSound(outDir)
+        log("PLAYBACK SOUND \(playbackSound.ok ? "OK" : "FAIL") \(playbackSound.detail)")
+        ok = ok && playbackSound.ok
         // A clip placed, moved or trimmed over others tells the agent which ones it trimmed, split or removed (their
         // linked sound too), and says nothing when it lands on empty track.
         func testMcpOverwrote() async {
