@@ -3183,6 +3183,49 @@ enum SelfTest {
             ok = ok && good
         }
         await testMcpRemoveRange()
+        // An export whose reader gets stuck or fails partway carries on with a new one: the same frames at the same
+        // times, looking the same, with the same sound. One that never gives a frame again fails, and leaves no file.
+        func testExportResume() async {
+            func frames(_ url: URL) async -> (times: [Double], looks: [[Int]], sound: Double) {
+                let asset = AVURLAsset(url: url)
+                guard let track = try? await asset.loadTracks(withMediaType: .video).first, let reader = try? AVAssetReader(asset: asset) else { return ([], [], 0) }
+                let sound = (try? await asset.loadTracks(withMediaType: .audio).first?.load(.timeRange).duration.seconds) ?? 0
+                let out = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+                reader.add(out)
+                reader.startReading()
+                var times: [Double] = [], looks: [[Int]] = []
+                while let b = out.copyNextSampleBuffer() {
+                    guard let px = CMSampleBufferGetImageBuffer(b) else { continue }
+                    CVPixelBufferLockBaseAddress(px, .readOnly)
+                    let w = CVPixelBufferGetWidthOfPlane(px, 0), h = CVPixelBufferGetHeightOfPlane(px, 0), row = CVPixelBufferGetBytesPerRowOfPlane(px, 0)
+                    let y = CVPixelBufferGetBaseAddressOfPlane(px, 0)!.assumingMemoryBound(to: UInt8.self)
+                    looks.append((0..<144).map { k in Int(y[(k / 16 * 2 + 1) * h / 18 * row + (k % 16 * 2 + 1) * w / 32]) })
+                    CVPixelBufferUnlockBaseAddress(px, .readOnly)
+                    times.append(CMSampleBufferGetPresentationTimeStamp(b).seconds)
+                }
+                return (times, looks, sound)
+            }
+            func run(_ name: String, _ trouble: [Int: ExportFrames.Trouble]) async -> (ok: Bool, url: URL) {
+                ExportFrames.simulated = trouble
+                defer { ExportFrames.simulated = [:] }
+                let url = outDir.appendingPathComponent(name), e = Exporter()
+                e.start(project: project, media: media, settings: ExportSettings(), url: url)
+                while e.state == .running { try? await Task.sleep(nanoseconds: 50_000_000) }
+                return (e.state == .done(url), url)
+            }
+            let plain = await run("resume_plain.mp4", [:])
+            let hurt = await run("resume_hurt.mp4", [0: .stuck, 37: .stuck, 61: .failed, 90: .stuck])
+            let a = await frames(plain.url), b = await frames(hurt.url)
+            let timesOK = !a.times.isEmpty && a.times.count == b.times.count && zip(a.times, b.times).allSatisfy { abs($0 - $1) < 1e-4 }
+            let apart = zip(a.looks, b.looks).map { p, q in Double(zip(p, q).reduce(0) { $0 + abs($1.0 - $1.1) }) / Double(max(1, p.count)) }.max() ?? 999
+            let soundOK = a.sound > 0 && abs(a.sound - b.sound) < 0.001
+            let dead = await run("resume_dead.mp4", [20: .dead])
+            let gone = !dead.ok && !FileManager.default.fileExists(atPath: dead.url.path)
+            let good = plain.ok && hurt.ok && timesOK && soundOK && apart < 4 && gone
+            log("EXPORT RESUME \(good ? "OK" : "FAIL") exported=\(plain.ok),\(hurt.ok) frames=\(a.times.count),\(b.times.count) times=\(timesOK) apart=\(String(format: "%.2f", apart)) sound=\(soundOK) givesUp=\(gone)")
+            ok = ok && good
+        }
+        await testExportResume()
         // A clip placed, moved or trimmed over others tells the agent which ones it trimmed, split or removed (their
         // linked sound too), and says nothing when it lands on empty track.
         func testMcpOverwrote() async {
