@@ -400,7 +400,7 @@ struct TransportBar: View {
                 Spacer()
                 IconButton(symbol: "repeat", active: model.loop, size: 28, help: "Loop Playback (L)") { model.loop.toggle() }
                 if roomy && !model.viewerOnly {
-                    IconButton(symbol: "chart.xyaxis.line", active: model.showScopes, size: 28, help: "Video Scopes") { model.showScopes.toggle() }
+                    IconButton(symbol: "scopes", active: model.showScopes, size: 28, help: "Video Scopes") { model.showScopes.toggle() }
                 }
                 // Output level, left and right.
                 HStack(spacing: 2) {
