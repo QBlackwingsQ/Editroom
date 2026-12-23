@@ -1702,13 +1702,17 @@ final class TimelineCanvas: NSView {
     }
 
     private func drawReadout(_ ctx: CGContext, project: Project) {
-        // The playhead's time beside its flag while it's being dragged.
+        // The playhead's time beside its flag while it's being dragged, or a marker's, in the marker's colour.
         if let t = scrubReadout ?? (model.showPlayheadTime ? model.playhead : nil) {
-            let text = NSAttributedString(string: Timecode.string(t, fps: project.fps), attributes: Self.readoutAttrs)
+            var tint: UInt32?
+            if case .marker(let id, _, _) = drag { tint = project.markers?.first { $0.id == id }?.tint.hex }
+            var attrs = Self.readoutAttrs
+            if tint != nil { attrs[.foregroundColor] = NSColor(hex: 0x141414) }
+            let text = NSAttributedString(string: Timecode.string(t, fps: project.fps), attributes: attrs)
             let size = text.size()
             var r = CGRect(x: x(t) + 10, y: 4, width: size.width + 12, height: size.height + 4)
             if r.maxX > bounds.width - 4 { r.origin.x = x(t) - 10 - r.width }
-            ctx.setFillColor(Theme.NS.accent.cgColor)
+            ctx.setFillColor((tint.map { NSColor(hex: $0) } ?? Theme.NS.accent).cgColor)
             ctx.addPath(CGPath(roundedRect: r, cornerWidth: 4, cornerHeight: 4, transform: nil))
             ctx.fillPath()
             text.draw(at: CGPoint(x: r.minX + 6, y: r.minY + 2))
