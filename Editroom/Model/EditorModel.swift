@@ -2178,7 +2178,7 @@ final class EditorModel: ObservableObject {
         guard !selection.isEmpty else { return }
         let ids = project.unlocked(project.linked(selection))
         guard !ids.isEmpty else { return }
-        mutate { $0.remove(ids: ids, ripple: ripple) }
+        mutate { ripple ? $0.rippleDelete(ids: ids) : $0.remove(ids: ids, ripple: false) }
     }
 
     func splitAtPlayhead() {

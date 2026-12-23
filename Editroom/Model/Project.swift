@@ -964,6 +964,95 @@ extension Project {
         }
     }
 
+    /// Ripple Delete: deletes clips and closes the gap on their tracks, and on every other track that's empty there, so
+    /// later titles and sounds stay with their shots. A track with something else playing there (music) stays as it is.
+    /// Taking out something over a picture that stays (a title, a sound effect) closes up its own track only.
+    mutating func rippleDelete(ids: Set<UUID>) {
+        let eps = 0.5 / fps
+        // Lowest first, sounds last: what's deleted along with a shot under it closes up by that shot's length.
+        let depth = Dictionary((videoTracks + audioTracks).enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let groups = Dictionary(grouping: clips.filter { ids.contains($0.id) }) { $0.linkID ?? $0.id }.values
+            .map { $0.sorted { (depth[$0.trackID] ?? 0, $0.start) < (depth[$1.trackID] ?? 0, $1.start) } }
+            .sorted { (depth[$0[0].trackID] ?? 0, $0[0].start) < (depth[$1[0].trackID] ?? 0, $1[0].start) }
+        var cuts: [(lead: Clip, removed: [Clip])] = []
+        for g in groups {
+            if let i = cuts.firstIndex(where: { $0.lead.start < g[0].end - eps && $0.lead.end > g[0].start + eps }) { cuts[i].removed += g }
+            else { cuts.append((g[0], g)) }
+        }
+        clips.removeAll { ids.contains($0.id) }
+        for (lead, removed) in cuts.sorted(by: { $0.lead.start > $1.lead.start }) {
+            let own = Set(removed.map(\.trackID))
+            let busy = Set(clips.filter { $0.start < lead.end - eps && $0.end > lead.start + eps }.map(\.trackID))
+            let overPicture = videoTracks.contains { busy.contains($0.id) && (depth[$0.id] ?? 0) < (depth[lead.trackID] ?? 0) }
+            var moving = Set((videoTracks + audioTracks).filter { !$0.locked && !busy.contains($0.id) }.map(\.id))
+            if overPicture { moving.formIntersection(own) }
+            // A video and its sound stay together: neither moves if the other's track can't.
+            let later = clips.filter { $0.linkID != nil && $0.start >= lead.end - eps }
+            while let stuck = later.first(where: { c in
+                moving.contains(c.trackID) && !own.contains(c.trackID)
+                    && clips.contains { $0.linkID == c.linkID && $0.id != c.id && !moving.contains($0.trackID) }
+            }) { moving.remove(stuck.trackID) }
+            for i in clips.indices where moving.contains(clips[i].trackID) && clips[i].start >= lead.end - eps {
+                clips[i].start = max(0, clips[i].start - lead.duration)
+            }
+            // Its own track, with something else there: only the time that was taken out of it.
+            for r in removed.sorted(by: { $0.start > $1.start }) where !moving.contains(r.trackID) {
+                for i in clips.indices where clips[i].trackID == r.trackID && clips[i].start >= r.end - 1e-6 {
+                    clips[i].start = max(0, clips[i].start - r.duration)
+                }
+            }
+        }
+    }
+
+    /// Opens `gap` seconds of empty time at `t` on these tracks, the reverse of `rippleRemove`: clips crossing `t`
+    /// are cut there, and everything after moves later together. Locked tracks are left alone.
+    mutating func insertGap(at t: Double, duration gap: Double, tracks: Set<UUID>) {
+        let tracks = tracks.filter { !isLocked($0) }
+        guard gap > 1e-9 else { return }
+        split(ids: Set(clips.filter { tracks.contains($0.trackID) && $0.start < t && $0.end > t }.map(\.id)), at: t)
+        let eps = 0.5 / fps
+        for i in clips.indices where tracks.contains(clips[i].trackID) && clips[i].start >= t - eps { clips[i].start += gap }
+    }
+
+    /// Moves one end of a clip (and the clips in `ids`, linked to it) and everything after it on every unlocked
+    /// track by as much. Longer: later clips make room, and ones already playing there (music) stay whole.
+    /// Shorter: that time comes out of every track, as with Ripple Trim.
+    mutating func rippleTrim(_ clip: Clip, ids: Set<UUID>, start: Double, end: Double) {
+        let every = Set((videoTracks + audioTracks).map(\.id))
+        if end < clip.end { rippleRemove(from: end, to: clip.end, tracks: every) }
+        if end > clip.end {
+            makeRoom(after: clip.end, by: end - clip.end, ids: ids, moving: false)
+            for i in clips.indices where ids.contains(clips[i].id) { clips[i].trimTail(to: clips[i].end + end - clip.end) }
+        }
+        if start > clip.start {
+            // Trimmed rather than cut, so it's still the same clip.
+            for i in clips.indices where ids.contains(clips[i].id) && abs(clips[i].start - clip.start) < 0.5 / fps { clips[i].trimHead(to: start) }
+            rippleRemove(from: clip.start, to: start, tracks: every)
+        }
+        if start < clip.start {
+            let by = clip.start - start
+            makeRoom(after: clip.start, by: by, ids: ids, moving: true)
+            for i in clips.indices where ids.contains(clips[i].id) { clips[i].trimHead(to: clips[i].start - by) }
+        }
+    }
+
+    /// Moves what starts at `t` or later along, with anything linked to it. On a track with one of `ids`, what
+    /// comes after that clip; the clips in `ids` themselves only when `moving`.
+    private mutating func makeRoom(after t: Double, by gap: Double, ids: Set<UUID>, moving: Bool) {
+        let eps = 0.5 / fps
+        var from: [UUID: Double] = [:]
+        for c in clips where ids.contains(c.id) { from[c.trackID] = moving ? c.start : c.end }
+        var later = Set(clips.filter { !ids.contains($0.id) && $0.start >= (from[$0.trackID] ?? t) - eps }.map(\.id))
+        // A sound that starts before its picture goes with it, and so does what follows it on its track.
+        later = linked(later).subtracting(ids)
+        var first: [UUID: Double] = [:]
+        for c in clips where later.contains(c.id) { first[c.trackID] = min(first[c.trackID] ?? .infinity, c.start) }
+        for i in clips.indices where !isLocked(clips[i].trackID) {
+            let c = clips[i]
+            if ids.contains(c.id) ? moving : c.start >= (first[c.trackID] ?? .infinity) - eps { clips[i].start += gap }
+        }
+    }
+
     /// Changes playback speed of the given clips, keeping each one's source span.
     /// Changed clips on a track stay butted together (later ones slide by however much earlier ones
     /// grew or shrank), and anything that would be overlapped is pushed later instead.
