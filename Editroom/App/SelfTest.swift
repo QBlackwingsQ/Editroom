@@ -3320,6 +3320,57 @@ enum SelfTest {
             ok = ok && fails.isEmpty
         }
         testRippleAllTracks()
+        // Join Clips: a split taken back exactly, zoom, ramp and sound included, and nothing joined that would lose an edit.
+        func testJoinClips() {
+            var p = Project()
+            p.fps = 25
+            let v = p.videoTracks[0].id, s = p.audioTracks[0].id, file = UUID(), link = UUID()
+            var a = Clip(trackID: v, kind: .video, assetID: file, start: 1, duration: 9)
+            a.sourceStart = 2; a.speed = 1.5; a.linkID = link; a.fadeIn = 0.5; a.fadeOut = 1; a.transitionIn = Transition()
+            a.transform = ClipTransform()
+            a.transform?.zoom = ZoomMove(mode: .inOut, from: 1, p1: 1, p2: 3.5, p3: 6, p4: 8)
+            var b = Clip(trackID: s, kind: .audio, assetID: file, start: 1, duration: 9)
+            b.sourceStart = 2; b.speed = 1.5; b.linkID = link; b.gainDB = -3
+            p.clips = [a, b]
+            func close(_ x: Clip?, _ y: Clip) -> Bool {
+                guard let x else { return false }
+                return abs(x.start - y.start) < 1e-6 && abs(x.duration - y.duration) < 1e-6 && abs(x.sourceStart - y.sourceStart) < 1e-6
+                    && x.fadeIn == y.fadeIn && abs(x.fadeOut - y.fadeOut) < 1e-6 && x.transitionIn == y.transitionIn && x.linkID == y.linkID
+                    && abs((x.transform?.zoom?.p2 ?? 0) - (y.transform?.zoom?.p2 ?? 0)) < 1e-6 && abs((x.transform?.zoom?.p4 ?? 0) - (y.transform?.zoom?.p4 ?? 0)) < 1e-6
+            }
+            var fails: [String] = []
+            func check(_ name: String, _ good: Bool) { if !good { fails.append(name) } }
+            var cut = p
+            cut.split(ids: [a.id, b.id], at: 4)
+            cut.split(ids: Set(cut.clips.filter { $0.end > 7 }.map(\.id)), at: 7)
+            check("three pieces", cut.clips.count == 6)
+            var q = cut
+            q.joinClips(Set(q.clips.map(\.id)), near: 0)
+            check("all back", q.clips.count == 2 && close(q.clip(a.id), a) && close(q.clip(b.id), b))
+            q = cut
+            q.joinClips([a.id], near: 4)
+            check("one cut", q.clips.count == 4 && q.clip(a.id)?.end == 7)
+            func refuses(_ name: String, _ change: (inout Project, Int) -> Void) {
+                var q = cut
+                guard let i = q.clips.firstIndex(where: { $0.trackID == v && $0.start == 4 }) else { return check(name, false) }
+                change(&q, i)
+                check(name, !q.canJoin([a.id], near: 4))
+            }
+            refuses("trimmed") { q, i in q.clips[i].sourceStart += 0.5 }
+            refuses("graded") { q, i in var g = ColorGrade(); g.exposure = 1; q.clips[i].grade = g }
+            refuses("moved") { q, i in q.clips[i].start += 1 }
+            refuses("transition") { q, i in q.clips[i].transitionIn = Transition() }
+            refuses("speed") { q, i in q.clips[i].speed = 2 }
+            refuses("unlinked") { q, i in q.clips[i].linkID = nil }
+            refuses("sound changed") { q, i in
+                let l = q.clips[i].linkID
+                if let j = q.clips.firstIndex(where: { $0.linkID == l && $0.kind == .audio }) { q.clips[j].gainDB = 0 }
+            }
+            refuses("locked") { q, _ in q.audioTracks[0].locked = true }
+            log("JOIN CLIPS \(fails.isEmpty ? "OK" : "FAIL \(fails.joined(separator: ", "))")")
+            ok = ok && fails.isEmpty
+        }
+        testJoinClips()
         // Edited while playing, then paused before the edit has taken over (it could quit Editroom); and sound that's
         // stopped while the picture plays starts again.
         func testEditThenPause() async {

@@ -922,6 +922,7 @@ extension Project {
             var right = c
             right.id = UUID()
             right.fadeIn = 0
+            right.transitionIn = nil
             right.trimHead(to: t)
             if let l = c.linkID {
                 let mapped = linkMap[l] ?? UUID()
@@ -934,6 +935,102 @@ extension Project {
             created.insert(right.id)
         }
         return created
+    }
+
+    /// `a` and `b` as the one clip they were cut from, if that's all the cut between them is: the footage runs on
+    /// across it and nothing about either differs, so splitting it there again gives the same two clips.
+    private func joined(_ a: Clip, _ b: Clip) -> Clip? {
+        let frame = 0.5 / fps, eps = 1e-3
+        guard a.trackID == b.trackID, abs(a.end - b.start) < frame, b.transitionIn == nil,
+              a.fadeOut < eps, b.fadeIn < eps else { return nil }
+        var c = a
+        c.duration = b.end - a.start
+        c.fadeOut = b.fadeOut
+        c.fadeOutCurve = b.fadeOutCurve
+        // A zoom or move carries on across the cut: the points past it are the second clip's.
+        func point(_ p: Double?, _ q: Double?) -> Double { p.map { $0 < a.duration - eps ? $0 : a.duration + (q ?? 0) } ?? 0 }
+        if a.transform?.zoom != nil {
+            let m = a.transform?.zoom, n = b.transform?.zoom
+            c.transform?.zoom?.p1 = point(m?.p1, n?.p1); c.transform?.zoom?.p2 = point(m?.p2, n?.p2)
+            c.transform?.zoom?.p3 = point(m?.p3, n?.p3); c.transform?.zoom?.p4 = point(m?.p4, n?.p4)
+        }
+        for k in [\ClipTransform.xMove, \ClipTransform.yMove] where a.transform?[keyPath: k] != nil {
+            let m = a.transform?[keyPath: k], n = b.transform?[keyPath: k]
+            c.transform?[keyPath: k]?.p1 = point(m?.p1, n?.p1); c.transform?[keyPath: k]?.p2 = point(m?.p2, n?.p2)
+            c.transform?[keyPath: k]?.p3 = point(m?.p3, n?.p3); c.transform?[keyPath: k]?.p4 = point(m?.p4, n?.p4)
+        }
+        var left = c, right = c
+        left.fadeOut = 0
+        left.trimTail(to: a.end)
+        right.fadeIn = 0
+        right.transitionIn = nil
+        right.trimHead(to: a.end)
+        func same(_ x: Clip, _ y: Clip) -> Bool {
+            func points(_ c: Clip) -> [Double] {
+                let z = c.transform?.zoom, m = c.transform?.xMove, n = c.transform?.yMove
+                return [c.fadeIn, c.fadeOut, z?.p1 ?? 0, z?.p2 ?? 0, z?.p3 ?? 0, z?.p4 ?? 0, m?.p1 ?? 0, m?.p2 ?? 0, m?.p3 ?? 0,
+                        m?.p4 ?? 0, n?.p1 ?? 0, n?.p2 ?? 0, n?.p3 ?? 0, n?.p4 ?? 0]
+            }
+            // The rest exactly the same; times to within half a frame.
+            func rest(_ c: Clip) -> Clip {
+                var r = c
+                r.id = x.id; r.linkID = nil; r.start = 0; r.duration = 1; r.sourceStart = 0; r.fadeIn = 0; r.fadeOut = 0
+                if c.fadeIn < eps { r.fadeInCurve = nil }
+                if c.fadeOut < eps { r.fadeOutCurve = nil }
+                r.transform?.zoom?.p1 = 0; r.transform?.zoom?.p2 = 0; r.transform?.zoom?.p3 = 0; r.transform?.zoom?.p4 = 0
+                r.transform?.xMove?.p1 = 0; r.transform?.xMove?.p2 = 0; r.transform?.xMove?.p3 = 0; r.transform?.xMove?.p4 = 0
+                r.transform?.yMove?.p1 = 0; r.transform?.yMove?.p2 = 0; r.transform?.yMove?.p3 = 0; r.transform?.yMove?.p4 = 0
+                return r
+            }
+            return abs(x.sourceStart - y.sourceStart) < frame * max(1, y.speed) && zip(points(x), points(y)).allSatisfy { abs($0 - $1) < frame }
+                && rest(x) == rest(y)
+        }
+        return same(left, a) && same(right, b) ? c : nil
+    }
+
+    /// The cut Join Clips takes out next: the joined clips and the ids of the ones they take in. A video and its sound
+    /// are joined together or not at all. With one clip picked, it's the cut at either end of it nearest `t`; with
+    /// more, the first one between them.
+    private func nextJoin(_ ids: Set<UUID>, near t: Double) -> (joined: [Clip], gone: Set<UUID>)? {
+        let picked = linked(ids)
+        guard unlocked(picked) == picked else { return nil }
+        var groups: [UUID: [Clip]] = [:]
+        for c in clips { groups[c.linkID ?? c.id, default: []].append(c) }
+        func group(_ c: Clip) -> [Clip] { groups[c.linkID ?? c.id] ?? [] }
+        let one = Set(clips.filter { picked.contains($0.id) }.map { $0.linkID ?? $0.id }).count == 1
+        var cuts: [(a: Clip, b: Clip)] = []
+        for track in Set(clips.filter { picked.contains($0.id) }.map(\.trackID)) {
+            let order = clips.filter { $0.trackID == track }.sorted { $0.start < $1.start }
+            for (a, b) in zip(order, order.dropFirst()) {
+                let inA = picked.contains(a.id), inB = picked.contains(b.id)
+                if one ? inA != inB : inA && inB { cuts.append((a, b)) }
+            }
+        }
+        cuts.sort { one ? abs($0.a.end - t) < abs($1.a.end - t) : $0.a.end < $1.a.end }
+        for (a, b) in cuts {
+            let ga = group(a), gb = group(b)
+            guard ga.count == gb.count, (a.linkID == nil) == (b.linkID == nil), a.linkID == nil || a.linkID != b.linkID else { continue }
+            let whole = ga.compactMap { x in gb.first { $0.trackID == x.trackID }.flatMap { joined(x, $0) } }
+            if whole.count == ga.count, Set(ga.map(\.trackID)).count == ga.count { return (whole, Set(gb.map(\.id))) }
+        }
+        return nil
+    }
+
+    func canJoin(_ ids: Set<UUID>, near t: Double) -> Bool { !ids.isEmpty && nextJoin(ids, near: t) != nil }
+
+    /// Join Clips: takes out cuts that aren't needed, where a clip was split and both sides are still as they were.
+    /// Returns the clips left.
+    @discardableResult
+    mutating func joinClips(_ ids: Set<UUID>, near t: Double) -> Set<UUID> {
+        var left = linked(ids)
+        let one = Set(clips.filter { left.contains($0.id) }.map { $0.linkID ?? $0.id }).count == 1
+        while let (joined, gone) = nextJoin(left, near: t) {
+            for c in joined { if let i = index(of: c.id) { clips[i] = c } }
+            clips.removeAll { gone.contains($0.id) }
+            left = left.subtracting(gone).union(joined.map(\.id))
+            if one || Set(clips.filter { left.contains($0.id) }.map { $0.linkID ?? $0.id }).count == 1 { break }
+        }
+        return left
     }
 
     mutating func remove(ids: Set<UUID>, ripple: Bool) {

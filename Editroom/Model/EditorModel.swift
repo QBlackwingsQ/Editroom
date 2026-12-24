@@ -2190,6 +2190,16 @@ final class EditorModel: ObservableObject {
         mutate { p in _ = p.split(ids: targets, at: t) }
     }
 
+    var canJoinClips: Bool { project.canJoin(selection, near: playhead) }
+
+    /// Join Clips: the picked clips back into one where they were only split.
+    func joinClips() {
+        guard canJoinClips else { return }
+        var left = selection
+        mutate { left = $0.joinClips(selection, near: playhead) }
+        selection = left
+    }
+
     /// Ripple Trim (Q and W, as in Premiere): takes out the clip under the playhead from its start up to the
     /// playhead (`head`), or from the playhead to its end, and closes the gap. With clips under the playhead
     /// selected, only their tracks (and their linked audio or video) change; otherwise every track does, so
